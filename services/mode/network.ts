@@ -100,11 +100,28 @@ export const fetchThirdParty = async (url: string, method: string, body: any, co
   
   console.log('[Network] Headers:', headers);
   console.log('[Network] Final URL:', url);
-  
+
   if (!isFormData && method.toUpperCase() !== 'GET') {
       headers['Content-Type'] = 'application/json';
   }
-  
+
+  // ========== 调试增强：打印完整请求体 ==========
+  if (body && !isFormData) {
+      try {
+          const bodyStr = JSON.stringify(body);
+          console.log('[Network][Request] Body size:', bodyStr.length, 'chars');
+          // 打印前 2000 字符（避免 base64 图片刷屏）
+          console.log('[Network][Request] Body preview:', bodyStr.length > 2000 ? bodyStr.substring(0, 2000) + '...(truncated)' : bodyStr);
+          console.log('[Network][Request] Body object:', body);
+      } catch (e) {
+          console.log('[Network][Request] Body could not be stringified');
+      }
+  } else if (isFormData) {
+      console.log('[Network][Request] Body: FormData (binary)');
+  } else {
+      console.log('[Network][Request] No body');
+  }
+
   let lastError: any = new Error("Request failed");
 
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -117,17 +134,35 @@ export const fetchThirdParty = async (url: string, method: string, body: any, co
         signal: controller.signal,
         credentials: 'omit',
       };
-      
+
       if (body) {
           fetchOptions.body = isFormData ? body : JSON.stringify(body);
       }
 
       try {
+          console.log(`[Network] ========== Attempt ${attempt + 1}/${retries + 1} ==========`);
           const response = await fetch(url, fetchOptions);
           clearTimeout(timeoutId);
 
+          // ========== 调试增强：打印响应元数据 ==========
+          console.log('[Network][Response] Status:', response.status, response.statusText);
+          console.log('[Network][Response] URL:', response.url);
+          console.log('[Network][Response] Type:', response.type);
+          console.log('[Network][Response] Redirected:', response.redirected);
+
+          // 打印所有响应头
+          const responseHeaders: Record<string, string> = {};
+          response.headers.forEach((value, key) => {
+              responseHeaders[key] = value;
+          });
+          console.log('[Network][Response] Headers:', responseHeaders);
+          console.log('[Network][Response] Content-Type:', response.headers.get('content-type'));
+          console.log('[Network][Response] Content-Encoding:', response.headers.get('content-encoding'));
+          console.log('[Network][Response] Content-Length:', response.headers.get('content-length'));
+
           if (!response.ok) {
             const errText = await response.text();
+            console.error('[Network][Response] Error body (first 500 chars):', errText.substring(0, 500));
             let errMsg = errText;
             try {
                 const jsonErr = JSON.parse(errText);
@@ -146,12 +181,71 @@ export const fetchThirdParty = async (url: string, method: string, body: any, co
             throw error;
           }
 
+          // ========== 调试增强：同时获取文本和字节数据用于诊断 ==========
+          // 克隆 response 以便可以读取两次（一次文本，一次 ArrayBuffer）
+          const responseClone = response.clone();
           const text = await response.text();
+
+          console.log('[Network][Response] Body byte-size (text.length):', text.length);
+          console.log('[Network][Response] Body first 500 chars:', text.substring(0, 500));
+          console.log('[Network][Response] Body last 200 chars:', text.length > 200 ? text.substring(text.length - 200) : text);
+
+          // 检查是否含有大量不可打印/替换字符（二进制特征）
+          let replacementCharCount = 0;
+          let controlCharCount = 0;
+          const sampleLength = Math.min(text.length, 500);
+          for (let i = 0; i < sampleLength; i++) {
+              const code = text.charCodeAt(i);
+              if (code === 0xFFFD) replacementCharCount++;
+              else if (code < 0x20 && code !== 0x09 && code !== 0x0A && code !== 0x0D) controlCharCount++;
+          }
+          if (replacementCharCount > 5 || controlCharCount > 5) {
+              console.warn('[Network][Response] ⚠️ Detected binary-like content in text:', {
+                  replacementChars: replacementCharCount,
+                  controlChars: controlCharCount,
+                  sampleLength
+              });
+
+              // 获取原始字节并打印前 32 字节的 hex（用于识别 magic bytes）
+              try {
+                  const buffer = await responseClone.arrayBuffer();
+                  const bytes = new Uint8Array(buffer);
+                  const hexPrefix = Array.from(bytes.slice(0, 32))
+                      .map(b => b.toString(16).padStart(2, '0'))
+                      .join(' ');
+                  console.warn('[Network][Response] ⚠️ First 32 bytes (hex):', hexPrefix);
+
+                  // 识别常见文件类型 magic bytes
+                  if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+                      console.warn('[Network][Response] ⚠️ Detected GZIP magic bytes (1f 8b) — response was gzipped but not decompressed!');
+                  } else if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+                      console.warn('[Network][Response] ⚠️ Detected PNG image (89 50 4e 47) — server returned raw image bytes instead of JSON!');
+                  } else if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+                      console.warn('[Network][Response] ⚠️ Detected JPEG image (ff d8 ff) — server returned raw image bytes instead of JSON!');
+                  } else if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
+                      console.warn('[Network][Response] ⚠️ Detected RIFF (WebP/AVI) — server returned raw media bytes!');
+                  } else if (bytes[0] === 0x78 && (bytes[1] === 0x9c || bytes[1] === 0xda || bytes[1] === 0x01)) {
+                      console.warn('[Network][Response] ⚠️ Detected ZLIB/Deflate magic bytes — response was compressed but not decompressed!');
+                  } else {
+                      console.warn('[Network][Response] ⚠️ Unknown binary format');
+                  }
+              } catch (e) {
+                  console.warn('[Network][Response] Could not read as ArrayBuffer:', e);
+              }
+          }
+
           try {
-              if (!text) return {}; 
-              return JSON.parse(text);
+              if (!text) {
+                  console.log('[Network][Response] Empty body, returning {}');
+                  return {};
+              }
+              const parsed = JSON.parse(text);
+              console.log('[Network][Response] ✅ Parsed JSON successfully. Top-level keys:', Object.keys(parsed));
+              return parsed;
           } catch (e) {
               const preview = text.slice(0, 200);
+              console.error('[Network][Response] ❌ JSON.parse failed:', (e as Error).message);
+              console.error('[Network][Response] ❌ Full text that failed to parse (first 1000 chars):', text.substring(0, 1000));
               if (preview.trim().startsWith('<')) {
                   throw new Error(`Server returned HTML instead of JSON. Check your Base URL and Endpoint. Preview: ${preview}...`);
               }
@@ -161,7 +255,7 @@ export const fetchThirdParty = async (url: string, method: string, body: any, co
           clearTimeout(timeoutId);
           lastError = error;
           if (error.name === 'AbortError') lastError = new Error(`Request timed out after ${timeout/1000}s`);
-          
+
           // 增强错误提示：Mixed Content / CORS
           if (error.message === 'Failed to fetch' || error.name === 'TypeError') {
                const isHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
