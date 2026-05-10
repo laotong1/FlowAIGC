@@ -9,6 +9,10 @@
 
 ---
 
+## 示例截图
+<img width="2552" height="1308" alt="image" src="https://github.com/user-attachments/assets/f6a72756-e972-4452-a833-e3b273329340" />
+
+
 ## ⚙️ 关于接口兼容性说明
 
 > **重要提示：不同 API 服务商的接口参数格式可能不同！**
