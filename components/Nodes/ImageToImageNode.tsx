@@ -3,7 +3,6 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { NodeData } from '../../types';
 import { Icons } from '../Icons';
 import { getModelConfig, MODEL_REGISTRY, getVisibleModels } from '../../services/geminiService';
-import { IMAGE_HANDLERS } from '../../services/mode/image/configurations';
 import { LocalEditableTitle, LocalCustomDropdown, LocalInputThumbnails, LocalMediaStack } from './Shared/LocalNodeComponents';
 
 interface ImageToImageNodeProps {
@@ -31,7 +30,8 @@ export const ImageToImageNode: React.FC<ImageToImageNodeProps> = ({
     const hasInputImage = inputs.length > 0;
 
     const checkConfig = useCallback(() => {
-         const mName = data.model || 'BananaPro';
+         const mName = data.model || '';
+         if (!mName) { setIsConfigured(false); return; }
          const cfg = getModelConfig(mName);
          setIsConfigured(!!cfg.key);
     }, [data.model]);
@@ -55,10 +55,10 @@ export const ImageToImageNode: React.FC<ImageToImageNodeProps> = ({
 
     useEffect(() => { if (isSelectedAndStable && showControls) { const t = setTimeout(() => setDeferredInputs(true), 100); return () => clearTimeout(t); } else setDeferredInputs(false); }, [isSelectedAndStable, showControls]);
 
-    // Get Rules for current model
-    const currentModel = data.model || 'BananaPro';
-    const handler = IMAGE_HANDLERS[currentModel] || IMAGE_HANDLERS['BananaPro'];
-    const rules = handler.rules;
+    // Get Rules for current model（从 MODEL_REGISTRY 读取，模型未配置时使用空白默认）
+    const currentModel = data.model || '';
+    const def = currentModel ? MODEL_REGISTRY[currentModel] : undefined;
+    const rules = def?.rules || { resolutions: ['1k'], ratios: ['1:1', '16:9'] };
     const supportedResolutions = rules.resolutions || ['1k'];
     const supportedRatios = rules.ratios || ['1:1', '16:9'];
     const canOptimize = !!rules.hasPromptExtend;

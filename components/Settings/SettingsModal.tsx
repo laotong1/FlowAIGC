@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Icons } from '../Icons';
 import { MODEL_REGISTRY, getModelConfig, saveModelConfig, ModelConfig, registerCustomModel, deleteModel, isCustomModel } from '../../services/geminiService';
+import { PRESETS, PROTOCOLS, cloneFromPreset, buildFromProtocol } from '../../services/mode/presets';
+import type { ProtocolId, ModelDef, ModelRules } from '../../services/mode/types';
 
 interface SettingsModalProps {
     isOpen: boolean;
@@ -27,11 +29,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
     const [testingModels, setTestingModels] = useState<Set<string>>(new Set());
     const [testResults, setTestResults] = useState<Record<string, 'success' | 'error' | null>>({});
     
-    // 添加模型状态
+    // 添加模型状态（v2：预设 / 自定义协议）
     const [showAddModel, setShowAddModel] = useState(false);
+    const [addMode, setAddMode] = useState<'preset' | 'custom'>('preset');
     const [newModelName, setNewModelName] = useState('');
     const [newModelId, setNewModelId] = useState('');
-    const [newModelType, setNewModelType] = useState<'IMAGE' | 'VIDEO'>('IMAGE');
+    const [selectedPreset, setSelectedPreset] = useState<string>('');
+    const [selectedProtocol, setSelectedProtocol] = useState<ProtocolId>('CHAT_IMAGE');
+    const [newEndpoint, setNewEndpoint] = useState('');
+    const [newQueryEndpoint, setNewQueryEndpoint] = useState('');
+    const [newDownloadEndpoint, setNewDownloadEndpoint] = useState('');
+    const [newResolutions, setNewResolutions] = useState('1k');
+    const [newRatios, setNewRatios] = useState('1:1,16:9,9:16,3:4,4:3');
+    const [newDurations, setNewDurations] = useState('5s');
+    const [newMaxImgs, setNewMaxImgs] = useState('0');
+    const [newBaseUrl, setNewBaseUrl] = useState('');
+    const [newApiKey, setNewApiKey] = useState('');
 
     const configInputRef = useRef<HTMLInputElement>(null);
 
@@ -177,27 +190,129 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
         }
     };
 
-    // 添加自定义模型
-    const handleAddModel = () => {
-        if (!newModelName || !newModelId) return;
-        
-        registerCustomModel(newModelName, {
-            id: newModelId,
-            name: newModelName,
-            type: newModelType === 'IMAGE' ? 'IMAGE_GEN' : 'VIDEO_GEN_FORM',
-            category: newModelType,
-            defaultEndpoint: newModelType === 'IMAGE' ? '/v1/images/generations' : '/v1/videos'
-        });
-        
-        setConfigs(prev => ({
-            ...prev,
-            [newModelName]: getModelConfig(newModelName)
-        }));
-        
-        setShowAddModel(false);
+    // 预设选择时自动填充字段
+    const applyPreset = (presetKey: string) => {
+        setSelectedPreset(presetKey);
+        const preset = PRESETS[presetKey];
+        if (!preset) return;
+        // 显示名默认取预设名（用户可再改）
+        if (!newModelName) setNewModelName(preset.name || presetKey);
+        setNewModelId(preset.id);
+        setSelectedProtocol(preset.protocol);
+        setNewEndpoint(preset.defaultEndpoint);
+        setNewQueryEndpoint(preset.defaultQueryEndpoint || '');
+        setNewDownloadEndpoint(preset.defaultDownloadEndpoint || '');
+        setNewResolutions((preset.rules.resolutions || []).join(','));
+        setNewRatios((preset.rules.ratios || []).join(','));
+        setNewDurations((preset.rules.durations || []).join(','));
+        setNewMaxImgs(String(preset.rules.maxInputImages ?? 0));
+    };
+
+    // 协议选择时填充默认端点
+    const applyProtocol = (pid: ProtocolId) => {
+        setSelectedProtocol(pid);
+        const proto = PROTOCOLS[pid];
+        if (proto) {
+            setNewEndpoint(proto.defaultEndpoint);
+            setNewQueryEndpoint(proto.defaultQueryEndpoint || '');
+            setNewDownloadEndpoint(proto.defaultDownloadEndpoint || '');
+        }
+    };
+
+    // 重置添加表单
+    const resetAddForm = () => {
+        setAddMode('preset');
         setNewModelName('');
         setNewModelId('');
-        setExpandedModels(prev => new Set(prev).add(newModelName));
+        setSelectedPreset('');
+        setSelectedProtocol('CHAT_IMAGE');
+        setNewEndpoint('');
+        setNewQueryEndpoint('');
+        setNewDownloadEndpoint('');
+        setNewResolutions('1k');
+        setNewRatios('1:1,16:9,9:16,3:4,4:3');
+        setNewDurations('5s');
+        setNewMaxImgs('0');
+        setNewBaseUrl('');
+        setNewApiKey('');
+    };
+
+    // 解析逗号分隔的列表
+    const parseList = (s: string) => s.split(',').map(x => x.trim()).filter(Boolean);
+
+    // 添加模型（v2：预设快照 / 自定义协议）
+    const handleAddModel = () => {
+        if (!newModelName.trim()) {
+            alert('请输入显示名称');
+            return;
+        }
+        if (MODEL_REGISTRY[newModelName.trim()]) {
+            alert(`已存在同名模型 "${newModelName.trim()}"，请换一个名字`);
+            return;
+        }
+
+        let def: ModelDef;
+        const displayName = newModelName.trim();
+
+        if (addMode === 'preset') {
+            if (!selectedPreset) {
+                alert('请选择一个预设');
+                return;
+            }
+            const cloned = cloneFromPreset(selectedPreset);
+            if (!cloned) { alert('预设无效'); return; }
+            def = {
+                ...cloned,
+                name: displayName,
+                defaultEndpoint: newEndpoint || cloned.defaultEndpoint,
+                defaultQueryEndpoint: newQueryEndpoint || cloned.defaultQueryEndpoint,
+                defaultDownloadEndpoint: newDownloadEndpoint || cloned.defaultDownloadEndpoint,
+                id: newModelId || cloned.id,
+                rules: {
+                    ...cloned.rules,
+                    resolutions: parseList(newResolutions).length ? parseList(newResolutions) : cloned.rules.resolutions,
+                    ratios: parseList(newRatios).length ? parseList(newRatios) : cloned.rules.ratios,
+                    durations: parseList(newDurations).length ? parseList(newDurations) : cloned.rules.durations,
+                    maxInputImages: parseInt(newMaxImgs) || cloned.rules.maxInputImages,
+                },
+            };
+        } else {
+            if (!newModelId.trim()) { alert('请输入 Model ID'); return; }
+            const proto = PROTOCOLS[selectedProtocol];
+            const rules: ModelRules = {
+                resolutions: parseList(newResolutions),
+                ratios: parseList(newRatios),
+            };
+            if (proto.category === 'VIDEO') {
+                rules.durations = parseList(newDurations);
+                rules.maxInputImages = parseInt(newMaxImgs) || 0;
+            }
+            def = buildFromProtocol(selectedProtocol, displayName, newModelId.trim(), rules, {
+                defaultEndpoint: newEndpoint || proto.defaultEndpoint,
+                defaultQueryEndpoint: newQueryEndpoint || proto.defaultQueryEndpoint,
+                defaultDownloadEndpoint: newDownloadEndpoint || proto.defaultDownloadEndpoint,
+            });
+        }
+
+        // 注册到 registry
+        registerCustomModel(displayName, def);
+
+        // 保存配置（含 _modelDef 快照，便于持久化与下次重启加载）
+        const cfg: ModelConfig = {
+            baseUrl: newBaseUrl,
+            key: newApiKey,
+            modelId: def.id,
+            endpoint: def.defaultEndpoint,
+            queryEndpoint: def.defaultQueryEndpoint,
+            downloadEndpoint: def.defaultDownloadEndpoint,
+            _modelDef: def,
+        };
+        saveModelConfig(displayName, cfg);
+
+        setConfigs(prev => ({ ...prev, [displayName]: cfg }));
+        setExpandedModels(prev => new Set(prev).add(displayName));
+        setShowAddModel(false);
+        resetAddForm();
     };
     
     // 删除模型
@@ -226,7 +341,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
             globalBaseUrl,
             globalApiKey,
             configs: Object.fromEntries(
-                Object.entries(configs).filter(([_, v]) => v.key || v.baseUrl || v.modelId)
+                Object.entries(configs).filter(([_, v]) => (v as ModelConfig).key || (v as ModelConfig).baseUrl || (v as ModelConfig).modelId)
             )
         };
         
@@ -279,10 +394,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
                 def.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
                 def.id.toLowerCase().includes(searchTerm.toLowerCase());
             
-            const matchesType = filterType === 'all' || 
+            const matchesType = filterType === 'all' ||
                 (filterType === 'image' && def.category === 'IMAGE') ||
-                (filterType === 'video' && def.category === 'VIDEO') ||
-                (filterType === 'chat' && def.category === 'CHAT');
+                (filterType === 'video' && def.category === 'VIDEO');
             
             return matchesSearch && matchesType;
         });
@@ -596,73 +710,237 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose, i
                 </div>
             </div>
 
-            {/* 添加模型弹窗 */}
+            {/* 添加模型弹窗 v2：预设 / 自定义协议 */}
             {showAddModel && (
-                <div 
-                    className="fixed inset-0 z-[260] flex items-center justify-center bg-black/50"
-                    onClick={() => setShowAddModel(false)}
+                <div
+                    className="fixed inset-0 z-[260] flex items-center justify-center bg-black/50 p-4"
+                    onClick={() => { setShowAddModel(false); resetAddForm(); }}
                 >
-                    <div 
-                        className={`w-full max-w-md p-6 rounded-2xl ${bgCard} border ${borderColor} shadow-2xl animate-in zoom-in-95 duration-200`}
+                    <div
+                        className={`w-full max-w-lg max-h-[90vh] overflow-y-auto custom-scrollbar p-6 rounded-2xl ${bgCard} border ${borderColor} shadow-2xl animate-in zoom-in-95 duration-200`}
                         onClick={e => e.stopPropagation()}
                     >
-                        <h3 className={`text-lg font-bold mb-6 ${textMain}`}>添加自定义模型</h3>
-                        
-                        <div className="space-y-4">
-                            <div className="space-y-2">
-                                <label className={`text-xs font-medium uppercase ${textSub}`}>模型名称</label>
-                                <input
-                                    type="text"
-                                    value={newModelName}
-                                    onChange={e => setNewModelName(e.target.value)}
-                                    className={`w-full px-4 py-3 rounded-xl text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
-                                    placeholder="My Custom Model"
-                                    autoFocus
-                                />
-                            </div>
-                            
-                            <div className="space-y-2">
-                                <label className={`text-xs font-medium uppercase ${textSub}`}>模型 ID</label>
-                                <input
-                                    type="text"
-                                    value={newModelId}
-                                    onChange={e => setNewModelId(e.target.value)}
-                                    className={`w-full px-4 py-3 rounded-xl text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
-                                    placeholder="custom-model-v1"
-                                />
-                            </div>
-                            
-                            <div className="space-y-2">
-                                <label className={`text-xs font-medium uppercase ${textSub}`}>模型类型</label>
-                                <div className="flex gap-2">
-                                    {(['IMAGE', 'VIDEO'] as const).map(type => (
-                                        <button
-                                            key={type}
-                                            onClick={() => setNewModelType(type)}
-                                            className={`flex-1 py-3 rounded-xl text-sm font-medium border transition-all ${
-                                                newModelType === type
-                                                    ? 'border-blue-500 bg-blue-500/10 text-blue-500'
-                                                    : `${borderColor} ${textSub}`
-                                            }`}
-                                        >
-                                            {type === 'IMAGE' ? '图像生成' : '视频生成'}
-                                        </button>
-                                    ))}
-                                </div>
+                        <h3 className={`text-lg font-bold mb-4 ${textMain}`}>添加模型</h3>
+
+                        {/* 显示名称 */}
+                        <div className="space-y-2 mb-4">
+                            <label className={`text-xs font-medium uppercase ${textSub}`}>显示名称 <span className="text-red-400">*</span></label>
+                            <input
+                                type="text"
+                                value={newModelName}
+                                onChange={e => setNewModelName(e.target.value)}
+                                className={`w-full px-4 py-3 rounded-xl text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                placeholder="例如：我的 Sora 高配"
+                                autoFocus
+                            />
+                        </div>
+
+                        {/* 添加方式切换 */}
+                        <div className="space-y-2 mb-4">
+                            <label className={`text-xs font-medium uppercase ${textSub}`}>添加方式</label>
+                            <div className="flex gap-2">
+                                <button
+                                    onClick={() => setAddMode('preset')}
+                                    className={`flex-1 py-2.5 rounded-xl text-sm font-medium border transition-all ${addMode === 'preset' ? 'border-blue-500 bg-blue-500/10 text-blue-500' : `${borderColor} ${textSub}`}`}
+                                >
+                                    从预设快速添加
+                                </button>
+                                <button
+                                    onClick={() => setAddMode('custom')}
+                                    className={`flex-1 py-2.5 rounded-xl text-sm font-medium border transition-all ${addMode === 'custom' ? 'border-blue-500 bg-blue-500/10 text-blue-500' : `${borderColor} ${textSub}`}`}
+                                >
+                                    自定义协议
+                                </button>
                             </div>
                         </div>
-                        
-                        <div className="flex gap-3 mt-6">
+
+                        {/* 预设模式：选择预设 */}
+                        {addMode === 'preset' && (
+                            <div className="space-y-2 mb-4">
+                                <label className={`text-xs font-medium uppercase ${textSub}`}>选择预设 <span className="text-red-400">*</span></label>
+                                <select
+                                    value={selectedPreset}
+                                    onChange={e => applyPreset(e.target.value)}
+                                    className={`w-full px-4 py-3 rounded-xl text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                >
+                                    <option value="">-- 请选择预设 --</option>
+                                    <optgroup label="图像模型">
+                                        {Object.entries(PRESETS).filter(([_,p]) => p.category === 'IMAGE').map(([key, p]) => (
+                                            <option key={key} value={key}>{p.name} ({PROTOCOLS[p.protocol].label})</option>
+                                        ))}
+                                    </optgroup>
+                                    <optgroup label="视频模型">
+                                        {Object.entries(PRESETS).filter(([_,p]) => p.category === 'VIDEO').map(([key, p]) => (
+                                            <option key={key} value={key}>{p.name} ({PROTOCOLS[p.protocol].label})</option>
+                                        ))}
+                                    </optgroup>
+                                </select>
+                                {selectedPreset && PRESETS[selectedPreset] && (
+                                    <p className={`text-[11px] mt-1 ${textSub}`}>
+                                        {PROTOCOLS[PRESETS[selectedPreset].protocol].description}
+                                    </p>
+                                )}
+                            </div>
+                        )}
+
+                        {/* 自定义协议模式：选择协议 */}
+                        {addMode === 'custom' && (
+                            <div className="space-y-2 mb-4">
+                                <label className={`text-xs font-medium uppercase ${textSub}`}>协议 <span className="text-red-400">*</span></label>
+                                <select
+                                    value={selectedProtocol}
+                                    onChange={e => applyProtocol(e.target.value as ProtocolId)}
+                                    className={`w-full px-4 py-3 rounded-xl text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                >
+                                    <optgroup label="图像协议">
+                                        {Object.values(PROTOCOLS).filter(p => p.category === 'IMAGE').map(p => (
+                                            <option key={p.id} value={p.id}>{p.label}</option>
+                                        ))}
+                                    </optgroup>
+                                    <optgroup label="视频协议">
+                                        {Object.values(PROTOCOLS).filter(p => p.category === 'VIDEO').map(p => (
+                                            <option key={p.id} value={p.id}>{p.label}</option>
+                                        ))}
+                                    </optgroup>
+                                </select>
+                                <p className={`text-[11px] mt-1 ${textSub}`}>
+                                    {PROTOCOLS[selectedProtocol]?.description}
+                                </p>
+                            </div>
+                        )}
+
+                        {/* Model ID */}
+                        <div className="space-y-2 mb-3">
+                            <label className={`text-xs font-medium uppercase ${textSub}`}>Model ID <span className="text-red-400">*</span></label>
+                            <input
+                                type="text"
+                                value={newModelId}
+                                onChange={e => setNewModelId(e.target.value)}
+                                className={`w-full px-3 py-2 rounded-lg text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                placeholder="例如：sora-2"
+                            />
+                        </div>
+
+                        {/* Endpoint */}
+                        <div className="space-y-2 mb-3">
+                            <label className={`text-xs font-medium uppercase ${textSub}`}>Endpoint</label>
+                            <input
+                                type="text"
+                                value={newEndpoint}
+                                onChange={e => setNewEndpoint(e.target.value)}
+                                className={`w-full px-3 py-2 rounded-lg text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                placeholder="/v1/chat/completions"
+                            />
+                        </div>
+
+                        {/* Query / Download Endpoint（按协议要求显示）*/}
+                        {PROTOCOLS[selectedProtocol]?.requiresQueryEndpoint && (
+                            <div className="space-y-2 mb-3">
+                                <label className={`text-xs font-medium uppercase ${textSub}`}>Query Endpoint</label>
+                                <input
+                                    type="text"
+                                    value={newQueryEndpoint}
+                                    onChange={e => setNewQueryEndpoint(e.target.value)}
+                                    className={`w-full px-3 py-2 rounded-lg text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                    placeholder="/v1/video/query"
+                                />
+                            </div>
+                        )}
+                        {PROTOCOLS[selectedProtocol]?.requiresDownloadEndpoint && (
+                            <div className="space-y-2 mb-3">
+                                <label className={`text-xs font-medium uppercase ${textSub}`}>Download Endpoint</label>
+                                <input
+                                    type="text"
+                                    value={newDownloadEndpoint}
+                                    onChange={e => setNewDownloadEndpoint(e.target.value)}
+                                    className={`w-full px-3 py-2 rounded-lg text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                    placeholder="/v1/files/retrieve"
+                                />
+                            </div>
+                        )}
+
+                        {/* Rules（逗号分隔）*/}
+                        <div className="grid grid-cols-2 gap-3 mb-3">
+                            <div className="space-y-2">
+                                <label className={`text-xs font-medium uppercase ${textSub}`}>分辨率（逗号分隔）</label>
+                                <input
+                                    type="text"
+                                    value={newResolutions}
+                                    onChange={e => setNewResolutions(e.target.value)}
+                                    className={`w-full px-3 py-2 rounded-lg text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                    placeholder="1k,2k,4k"
+                                />
+                            </div>
+                            <div className="space-y-2">
+                                <label className={`text-xs font-medium uppercase ${textSub}`}>宽高比（逗号分隔）</label>
+                                <input
+                                    type="text"
+                                    value={newRatios}
+                                    onChange={e => setNewRatios(e.target.value)}
+                                    className={`w-full px-3 py-2 rounded-lg text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                    placeholder="1:1,16:9,9:16"
+                                />
+                            </div>
+                        </div>
+
+                        {/* 视频协议特有：时长 / 最大输入图数 */}
+                        {PROTOCOLS[selectedProtocol]?.category === 'VIDEO' && (
+                            <div className="grid grid-cols-2 gap-3 mb-3">
+                                <div className="space-y-2">
+                                    <label className={`text-xs font-medium uppercase ${textSub}`}>时长（逗号分隔）</label>
+                                    <input
+                                        type="text"
+                                        value={newDurations}
+                                        onChange={e => setNewDurations(e.target.value)}
+                                        className={`w-full px-3 py-2 rounded-lg text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                        placeholder="5s,10s"
+                                    />
+                                </div>
+                                <div className="space-y-2">
+                                    <label className={`text-xs font-medium uppercase ${textSub}`}>最大输入图</label>
+                                    <input
+                                        type="number"
+                                        value={newMaxImgs}
+                                        onChange={e => setNewMaxImgs(e.target.value)}
+                                        className={`w-full px-3 py-2 rounded-lg text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                        placeholder="2"
+                                    />
+                                </div>
+                            </div>
+                        )}
+
+                        {/* Base URL / API Key */}
+                        <div className="space-y-2 mb-3">
+                            <label className={`text-xs font-medium uppercase ${textSub}`}>Base URL <span className={textSub}>（留空使用全局）</span></label>
+                            <input
+                                type="text"
+                                value={newBaseUrl}
+                                onChange={e => setNewBaseUrl(e.target.value)}
+                                className={`w-full px-3 py-2 rounded-lg text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                placeholder="https://api.example.com"
+                            />
+                        </div>
+                        <div className="space-y-2 mb-4">
+                            <label className={`text-xs font-medium uppercase ${textSub}`}>API Key <span className={textSub}>（留空使用全局）</span></label>
+                            <input
+                                type="password"
+                                value={newApiKey}
+                                onChange={e => setNewApiKey(e.target.value)}
+                                className={`w-full px-3 py-2 rounded-lg text-sm border ${borderColor} ${inputBg} ${textMain} outline-none focus:ring-2 focus:ring-blue-500/20`}
+                                placeholder="sk-..."
+                            />
+                        </div>
+
+                        <div className="flex gap-3">
                             <button
-                                onClick={() => setShowAddModel(false)}
-                                className={`flex-1 py-3 rounded-xl text-sm font-medium border ${borderColor} ${textSub} hover:text-white transition-all`}
+                                onClick={() => { setShowAddModel(false); resetAddForm(); }}
+                                className={`flex-1 py-3 rounded-xl text-sm font-medium border ${borderColor} ${textSub} hover:opacity-80 transition-all`}
                             >
                                 取消
                             </button>
                             <button
                                 onClick={handleAddModel}
-                                disabled={!newModelName || !newModelId}
-                                className={`flex-1 py-3 rounded-xl text-sm font-medium bg-blue-500 text-white hover:bg-blue-400 transition-all disabled:opacity-50 disabled:cursor-not-allowed`}
+                                className={`flex-1 py-3 rounded-xl text-sm font-medium bg-blue-500 text-white hover:bg-blue-400 transition-all`}
                             >
                                 添加
                             </button>

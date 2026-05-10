@@ -3,7 +3,6 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { NodeData } from '../../types';
 import { Icons } from '../Icons';
 import { getModelConfig, MODEL_REGISTRY, getVisibleModels } from '../../services/geminiService';
-import { VIDEO_HANDLERS } from '../../services/mode/video/configurations';
 import { getVideoConstraints, getAutoCorrectedVideoSettings } from '../../services/mode/video/rules';
 import { LocalEditableTitle, LocalCustomDropdown, LocalInputThumbnails, LocalMediaStack } from './Shared/LocalNodeComponents';
 
@@ -32,7 +31,8 @@ export const TextToVideoNode: React.FC<TextToVideoNodeProps> = ({
     const isSelectedAndStable = selected && !isSelecting;
 
     const checkConfig = useCallback(() => {
-         const mName = data.model || 'Sora 2';
+         const mName = data.model || '';
+         if (!mName) { setIsConfigured(false); return; }
          const cfg = getModelConfig(mName);
          setIsConfigured(!!cfg.key);
     }, [data.model]);
@@ -111,9 +111,9 @@ export const TextToVideoNode: React.FC<TextToVideoNodeProps> = ({
     };
 
 
-    const currentModel = data.model || 'Sora 2';
-    const handler = VIDEO_HANDLERS[currentModel] || VIDEO_HANDLERS['Sora 2'];
-    const rules = handler.rules;
+    const currentModel = data.model || '';
+    const def = currentModel ? MODEL_REGISTRY[currentModel] : undefined;
+    const rules = def?.rules || { resolutions: ['720p'], durations: ['5s'], ratios: ['16:9'], maxInputImages: 0 };
 
     const resOptions = rules.resolutions || ['720p'];
     const durOptions = rules.durations || ['5s'];

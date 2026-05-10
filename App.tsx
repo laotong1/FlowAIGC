@@ -5,7 +5,7 @@ import { NodeData, Connection, CanvasTransform, Point, DragMode, NodeType } from
 import BaseNode from './components/Nodes/BaseNode';
 import { NodeContent } from './components/Nodes/NodeContent';
 import { Icons } from './components/Icons';
-import { generateCreativeDescription, generateImage, generateVideo } from './services/geminiService';
+import { generateCreativeDescription, generateImage, generateVideo, MODEL_REGISTRY } from './services/geminiService';
 import { storageService } from './services/storageService';
 import { ThemeSwitcher } from './components/ThemeSwitcher';
 import { SettingsModal } from './components/Settings/SettingsModal';
@@ -339,14 +339,16 @@ const CanvasWithSidebar: React.FC = () => {
     };
 
     const getDefaultModel = (t: NodeType) => {
-        switch (t) {
-            case NodeType.TEXT_TO_IMAGE:
-                return 'BananaPro';
-            case NodeType.TEXT_TO_VIDEO:
-                return 'Sora 2';
-            default:
-                return '';
+        // 不再硬编码默认模型 —— 返回 MODEL_REGISTRY 中第一个匹配 category 的模型
+        // 用户未添加任何模型时返回空字符串，节点显示"请添加模型"提示
+        const wantVideo = t === NodeType.TEXT_TO_VIDEO;
+        const wantImage = t === NodeType.TEXT_TO_IMAGE;
+        if (!wantVideo && !wantImage) return '';
+        const cat = wantVideo ? 'VIDEO' : 'IMAGE';
+        for (const k of Object.keys(MODEL_REGISTRY)) {
+            if (MODEL_REGISTRY[k].category === cat) return k;
         }
+        return '';
     };
 
     const isVideoType = type === NodeType.TEXT_TO_VIDEO;
@@ -402,14 +404,14 @@ const CanvasWithSidebar: React.FC = () => {
       };
 
       const getDefaultModel = (t: NodeType) => {
-          switch (t) {
-              case NodeType.TEXT_TO_IMAGE:
-                  return 'BananaPro';
-              case NodeType.TEXT_TO_VIDEO:
-                  return 'Sora 2';
-              default:
-                  return '';
+          const wantVideo = t === NodeType.TEXT_TO_VIDEO;
+          const wantImage = t === NodeType.TEXT_TO_IMAGE;
+          if (!wantVideo && !wantImage) return '';
+          const cat = wantVideo ? 'VIDEO' : 'IMAGE';
+          for (const k of Object.keys(MODEL_REGISTRY)) {
+              if (MODEL_REGISTRY[k].category === cat) return k;
           }
+          return '';
       };
 
       const newNode: NodeData = {
